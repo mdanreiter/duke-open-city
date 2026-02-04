@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Duke: Open City</title>
+  <style>
+    html, body { margin:0; height:100%; background:#070A12; overflow:hidden; font-family: system-ui,-apple-system,Segoe UI,Roboto,Arial; }
+    #hud {
+      position:fixed; left:0; right:0; top:0;
+      padding: env(safe-area-inset-top) 12px 10px 12px;
+      color:#fff; z-index:5;
+      display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between;
+      background: linear-gradient(to bottom, rgba(0,0,0,.55), rgba(0,0,0,0));
+      pointer-events:none;
+    }
+    .chip {
+      pointer-events:none;
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.14);
+      backdrop-filter: blur(8px);
+      padding: 8px 10px;
+      border-radius: 14px;
+      display:flex; gap:10px; align-items:center;
+      font-weight:600;
+    }
+    .muted { opacity:.85; font-weight:500; }
+    .bar {
+      width:140px; height:10px; border-radius: 99px;
+      background: rgba(255,255,255,.16);
+      overflow:hidden;
+      border: 1px solid rgba(255,255,255,.14);
+    }
+    .fill { height:100%; width:0%; background: rgba(255, 120, 120, .95); }
+    #msg {
+      position:fixed; left:12px; right:12px; bottom: calc(env(safe-area-inset-bottom) + 120px);
+      z-index:5; color:#fff; text-align:center;
+      font-weight:700; font-size: 16px;
+      text-shadow: 0 2px 10px rgba(0,0,0,.6);
+      pointer-events:none;
+    }
+
+    /* Touch controls */
+    #touch {
+      position:fixed; left:0; right:0; bottom:0; top:0;
+      z-index:6; pointer-events:none;
+    }
+    #joystick {
+      position:absolute; left:16px; bottom: calc(env(safe-area-inset-bottom) + 16px);
+      width:140px; height:140px; border-radius: 999px;
+      background: rgba(255,255,255,.08);
+      border: 1px solid rgba(255,255,255,.14);
+      backdrop-filter: blur(8px);
+      pointer-events:auto;
+      touch-action:none;
+    }
+    #stick {
+      position:absolute; left:50%; top:50%;
+      width:62px; height:62px; margin-left:-31px; margin-top:-31px;
+      border-radius: 999px;
+      background: rgba(255,255,255,.18);
+      border: 1px solid rgba(255,255,255,.18);
+      box-shadow: 0 8px 18px rgba(0,0,0,.25);
+    }
+    #buttons {
+      position:absolute; right:16px; bottom: calc(env(safe-area-inset-bottom) + 16px);
+      display:flex; flex-direction:column; gap:10px;
+      pointer-events:auto;
+    }
+    .btn {
+      width:140px;
+      border-radius: 16px;
+      border: 1px solid rgba(255,255,255,.16);
+      background: rgba(255,255,255,.10);
+      color:#fff;
+      padding: 12px 14px;
+      font-weight:800;
+      text-align:center;
+      user-select:none;
+      -webkit-user-select:none;
+      touch-action:none;
+    }
+    .btn:active { transform: translateY(1px); background: rgba(255,255,255,.16); }
+    #quality {
+      position:fixed; right:12px; top: calc(env(safe-area-inset-top) + 62px);
+      z-index:7; pointer-events:auto;
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.14);
+      color:#fff;
+      border-radius: 12px;
+      padding: 8px 10px;
+      font-weight:700;
+    }
+    #hint {
+      position:fixed; left:12px; bottom: calc(env(safe-area-inset-bottom) + 16px);
+      z-index:7; color: rgba(255,255,255,.85);
+      font-size: 12px; pointer-events:none;
+      text-shadow: 0 2px 8px rgba(0,0,0,.45);
+      max-width: 56vw;
+    }
+    canvas { display:block; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="chip">🐾 Duke: Open City <span class="muted">Chicago ➜ Montgomery</span></div>
+    <div class="chip">
+      ⭐ Treats: <span id="treats">0</span>/12
+      <span class="muted">| Mission:</span> <span id="mission">Collect treats</span>
+    </div>
+    <div class="chip">
+      🕵️ Curiosity Meter
+      <div class="bar"><div class="fill" id="wantedFill"></div></div>
+    </div>
+  </div>
+
+  <div id="msg"></div>
+
+  <select id="quality" aria-label="Quality">
+    <option value="low">Quality: Low (fast)</option>
+    <option value="med" selected>Quality: Medium</option>
+    <option value="high">Quality: High (pretty)</option>
+  </select>
+
+  <div id="touch">
+    <div id="joystick"><div id="stick"></div></div>
+    <div id="buttons">
+      <div class="btn" id="btnSprint">SPRINT</div>
+      <div class="btn" id="btnAction">MEOW / ACTION</div>
+    </div>
+  </div>
+
+  <div id="hint">Tip: Tap the ground to set a waypoint. Joystick moves Duke. “Meow/Action” interacts with mission spots.</div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+
+    // ---- Config ----
+    const SETTINGS = {
+      citySize: 260,
+      blocks: 10,
+      roadWidth: 6,
+      dukeSpeed: 20,
+      sprintMult: 1.6,
+      cameraHeight: 26,
+      cameraBack: 22,
+      shadow: true
+    };
+
+    const uiTreats = document.getElementById("treats");
+    const uiMission = document.getElementById("mission");
+    const uiMsg = document.getElementById("msg");
+    const wantedFill = document.getElementById("wantedFill");
+    const qualitySel = document.getElementById("quality");
+
+    let QUALITY = "med";
+    qualitySel.addEventListener("change", () => {
+      QUALITY = qualitySel.value;
+      applyQuality();
+      toast(`Quality set to ${QUALITY.toUpperCase()}`);
+    });
+
+    // ---- Scene ----
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x070A12, 60, 220);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 600);
+
+    // Lighting
+    const hemi = new THREE.HemisphereLight(0x9ab8ff, 0x0b1020, 0.8);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+    sun.position.set(-30, 70, -20);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(QUALITY === "high" ? 2048 : 1024, QUALITY === "high" ? 2048 : 1024);
+    sun.shadow.camera.left = -120;
+    sun.shadow.camera.right = 120;
+    sun.shadow.camera.top = 120;
+    sun.shadow.camera.bottom = -120;
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 220;
+    scene.add(sun);
+
+    // Ground
+    const groundGeo = new THREE.PlaneGeometry(600, 600);
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x0f1736, roughness: 0.95, metalness: 0.0 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI/2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // ---- Create a “Chicago” district on the left and “Montgomery” suburb zone on the right ----
+    const cityGroup = new THREE.Group();
+    scene.add(cityGroup);
+
+    const roadMat = new THREE.MeshStandardMaterial({ color: 0x10131e, roughness: 0.9 });
+    const lineMat = new THREE.MeshStandardMaterial({ color: 0x9aa6b8, roughness: 0.4, metalness: 0.0, emissive: 0x111111 });
+
+    const buildings = [];
+    const cones = []; // harmless chaos items
+    const interactables = [];
+
+    function makeRoad(x, z, w, h) {
+      const g = new THREE.PlaneGeometry(w, h);
+      const m = new THREE.Mesh(g, roadMat);
+      m.rotation.x = -Math.PI/2;
+      m.position.set(x, 0.02, z);
+      m.receiveShadow = true;
+      cityGroup.add(m);
+
+      // dashed center line
+      const dashCount = Math.floor((Math.max(w,h) / 6));
+      for (let i=0;i<dashCount;i++){
+        const dg = new THREE.PlaneGeometry(1.8, 0.25);
+        const dm = new THREE.Mesh(dg, lineMat);
+        dm.rotation.x = -Math.PI/2;
+        const t = (i/(dashCount-1) - 0.5);
+        if (w > h) dm.position.set(x + t*(w-3), 0.03, z);
+        else dm.position.set(x, 0.03, z + t*(h-3));
+        dm.receiveShadow = false;
+        cityGroup.add(dm);
+      }
+    }
+
+    function makeBuilding(x,z,w,d,h,color){
+      const g = new THREE.BoxGeometry(w,h,d);
+      const m = new THREE.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0.05 });
+      const b = new THREE.Mesh(g, m);
+      b.position.set(x, h/2, z);
+      b.castShadow = true;
+      b.receiveShadow = true;
+      cityGroup.add(b);
+      buildings.push({ mesh:b, w, d });
+    }
+
+    function makeCone(x,z){
+      const g = new THREE.ConeGeometry(0.6, 1.6, 14);
+      const m = new THREE.MeshStandardMaterial({ color: 0xff7a40, roughness: 0.6 });
+      const c = new THREE.Mesh(g, m);
+      c.position.set(x, 0.8, z);
+      c.castShadow = true;
+      cityGroup.add(c);
+      cones.push({ mesh:c, hit:false });
+    }
+
+    // City grid
+    const size = SETTINGS.citySize;
+    const blocks = SETTINGS.blocks;
+    const step = size / blocks;
+    const half = size/2;
+    const rw = SETTINGS.roadWidth;
+
+    // Main horizontal road (I-88-ish) to “suburbs”
+    makeRoad(0, 0, size*1.15, rw*1.5);
+
+    // Vertical streets
+    for (let i=0;i<=blocks;i++){
+      const x = -half + i*step;
+      makeRoad(x, 0, rw, size*1.15);
+    }
+
+    // Buildings heavier on the left (Chicago)
+    const colorA = [0x2f3d66, 0x3a2f66, 0x2f665b, 0x66512f, 0x2f4d66];
+    for (let i=0;i<220;i++){
+      const biasLeft = Math.random() < 0.72;
+      const x = biasLeft ? THREE.MathUtils.lerp(-half, -10, Math.random()) : THREE.MathUtils.lerp(-10, half, Math.random());
+      const z = THREE.MathUtils.lerp(-half, half, Math.random());
+      // avoid roads: keep off center lines a bit
+      if (Math.abs(z) < rw*1.2) continue;
+      if (Math.abs((x + half) % step - step/2) < rw) continue;
+
+      const w = THREE.MathUtils.lerp(2.5, 7.5, Math.random());
+      const d = THREE.MathUtils.lerp(2.5, 7.5, Math.random());
+      const h = biasLeft ? THREE.MathUtils.lerp(6, 26, Math.random()) : THREE.MathUtils.lerp(3, 12, Math.random());
+      const col = colorA[(Math.random()*colorA.length)|0];
+      makeBuilding(x, z, w, d, h, col);
+    }
+
+    // “Montgomery” suburb zone marker (right side)
+    const suburbZone = new THREE.Mesh(
+      new THREE.CircleGeometry(16, 48),
+      new THREE.MeshStandardMaterial({ color: 0x69ff9c, emissive: 0x153a22, roughness: 0.8, transparent:true, opacity:0.35 })
+    );
+    suburbZone.rotation.x = -Math.PI/2;
+    suburbZone.position.set(half + 35, 0.05, 0);
+    suburbZone.receiveShadow = false;
+    scene.add(suburbZone);
+
+    // Decorative “Home” icon (simple house)
+    const home = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.BoxGeometry(6,3.2,6), new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.7}));
+    base.position.y = 1.6;
+    base.castShadow = true; base.receiveShadow = true;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(4.8,3.2,4), new THREE.MeshStandardMaterial({color:0xff5a5a, roughness:0.7}));
+    roof.position.y = 4.1; roof.rotation.y = Math.PI/4;
+    roof.castShadow = true;
+    home.add(base, roof);
+    home.position.set(half + 35, 0, 0);
+    scene.add(home);
+
+    // Cones to bonk (harmless)
+    for(let i=0;i<28;i++){
+      makeCone(THREE.MathUtils.lerp(-half, half, Math.random()), THREE.MathUtils.lerp(-half, half, Math.random()));
+    }
+
+    // ---- Duke character ----
+    const dukeGroup = new THREE.Group();
+    scene.add(dukeGroup);
+
+    // Body
+    const body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(1.3, 1.6, 8, 16),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 })
+    );
+    body.castShadow = true; body.receiveShadow = true;
+    body.position.y = 1.4;
+    dukeGroup.add(body);
+
+    // Head (your photo as texture)
+    const texLoader = new THREE.TextureLoader();
+    const dukeTex = texLoader.load("duke.jpg");
+    dukeTex.colorSpace = THREE.SRGBColorSpace;
+    dukeTex.anisotropy = 4;
+
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(1.2, 32, 24),
+      new THREE.MeshStandardMaterial({ map: dukeTex, roughness: 0.85 })
+    );
+    head.position.set(0, 3.0, 0.8);
+    head.castShadow = true;
+    dukeGroup.add(head);
+
+    // Little ears
+    const earMat = new THREE.MeshStandardMaterial({ color: 0x3a2f66, roughness: 0.7 });
+    const earGeo = new THREE.ConeGeometry(0.35, 0.9, 16);
+    const earL = new THREE.Mesh(earGeo, earMat);
+    const earR = new THREE.Mesh(earGeo, earMat);
+    earL.position.set(-0.7, 4.1, 0.7);
+    earR.position.set( 0.7, 4.1, 0.7);
+    earL.rotation.x = -0.4; earR.rotation.x = -0.4;
+    earL.castShadow = earR.castShadow = true;
+    dukeGroup.add(earL, earR);
+
+    // Tail
+    const tail = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.28, 2.4, 12),
+      new THREE.MeshStandardMaterial({ color: 0x6b4a3a, roughness: 0.8 })
+    );
+    tail.position.set(0, 1.4, -1.6);
+    tail.rotation.x = 1.1;
+    tail.castShadow = true;
+    dukeGroup.add(tail);
+
+    dukeGroup.position.set(-half - 25, 0, 0); // start “downtown”
+    let dukeVel = new THREE.Vector3();
+    let sprinting = false;
+
+    // ---- Cars (simple moving boxes) ----
+    const cars = [];
+    function makeCar(z){
+      const car = new THREE.Mesh(
+        new THREE.BoxGeometry(2.8, 1.2, 1.5),
+        new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(Math.random(), 0.75, 0.55), roughness:0.5 })
+      );
+      car.position.set(-half - 40 + Math.random()*40, 0.75, z);
+      car.castShadow = true; car.receiveShadow = true;
+      scene.add(car);
+      cars.push({ mesh:car, speed: 10 + Math.random()*8 });
+    }
+    for(let i=0;i<9;i++) makeCar(THREE.MathUtils.lerp(-rw*0.5, rw*0.5, Math.random())); // along main road
+
+    // ---- Missions: collect treats, then “coffee delivery”, then “go home” ----
+    let treats = 0;
+    const TREAT_GOAL = 12;
+
+    const treatsMeshes = [];
+    function spawnTreat(){
+      const m = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.6, 0),
+        new THREE.MeshStandardMaterial({ color: 0xffe74f, emissive: 0x2a2300, roughness:0.5, metalness:0.1 })
+      );
+      m.castShadow = true;
+      // Bias near center road
+      const x = THREE.MathUtils.lerp(-half, half, Math.random());
+      const z = THREE.MathUtils.lerp(-rw*3.2, rw*3.2, Math.random());
+      m.position.set(x, 0.8, z);
+      scene.add(m);
+      treatsMeshes.push(m);
+    }
+    for(let i=0;i<TREAT_GOAL;i++) spawnTreat();
+
+    // “Coffee” interaction spot (after treats)
+    const coffeeSpot = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.2, 1.2, 0.3, 24),
+      new THREE.MeshStandardMaterial({ color: 0x7ad1ff, emissive: 0x08202a, roughness:0.7, transparent:true, opacity:0.7 })
+    );
+    coffeeSpot.position.set(10, 0.2, -26);
+    coffeeSpot.castShadow = false;
+    coffeeSpot.visible = false;
+    scene.add(coffeeSpot);
+
+    const coffeeIcon = new THREE.Mesh(
+      new THREE.ConeGeometry(0.75, 1.5, 18),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness:0.8 })
+    );
+    coffeeIcon.position.set(10, 1.2, -26);
+    coffeeIcon.visible = false;
+    scene.add(coffeeIcon);
+
+    let mission = 0; // 0 treats, 1 coffee, 2 go home
+    let curiosity = 0; // “wanted” meter
+
+    function setMissionText(){
+      if(mission === 0) uiMission.textContent = "Collect treats";
+      if(mission === 1) uiMission.textContent = "Pick up coffee";
+      if(mission === 2) uiMission.textContent = "Get Duke home";
+    }
+    setMissionText();
+
+    function toast(text, ms=1500){
+      uiMsg.textContent = text;
+      clearTimeout(toast._t);
+      toast._t = setTimeout(()=> uiMsg.textContent = "", ms);
+    }
+
+    function applyQuality(){
+      const dpr = QUALITY === "high" ? Math.min(window.devicePixelRatio, 2) :
+                 QUALITY === "med"  ? Math.min(window.devicePixelRatio, 1.6) :
+                                      Math.min(window.devicePixelRatio, 1.25);
+      renderer.setPixelRatio(dpr);
+
+      const shadows = QUALITY !== "low";
+      renderer.shadowMap.enabled = shadows;
+      sun.castShadow = shadows;
+      sun.shadow.mapSize.set(QUALITY === "high" ? 2048 : 1024, QUALITY === "high" ? 2048 : 1024);
+    }
+    applyQuality();
+
+    // ---- Controls: keyboard + touch joystick + tap waypoint ----
+    const keys = new Set();
+    window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+    window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+    // Tap to waypoint (mouse/touch)
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let waypoint = null;
+
+    function setWaypointFromEvent(clientX, clientY){
+      pointer.x = (clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(ground);
+      if(hits.length){
+        waypoint = hits[0].point.clone();
+        waypoint.y = 0;
+      }
+    }
+
+    window.addEventListener("pointerdown", (e) => {
+      // ignore joystick/buttons touches
+      const el = e.target;
+      if (el && (el.id === "joystick" || el.id === "stick" || el.id === "btnSprint" || el.id === "btnAction" || el.id === "quality")) return;
+      setWaypointFromEvent(e.clientX, e.clientY);
+    }, { passive:true });
+
+    // Touch joystick
+    const joystick = document.getElementById("joystick");
+    const stick = document.getElementById("stick");
+    let joyActive = false;
+    let joyId = null;
+    let joyVec = { x:0, y:0 };
+
+    joystick.addEventListener("pointerdown", (e) => {
+      joyActive = true;
+      joyId = e.pointerId;
+      joystick.setPointerCapture(e.pointerId);
+      moveStick(e);
+    });
+
+    joystick.addEventListener("pointermove", (e) => {
+      if(!joyActive || e.pointerId !== joyId) return;
+      moveStick(e);
+    });
+
+    joystick.addEventListener("pointerup", (e) => {
+      if(e.pointerId !== joyId) return;
+      joyActive = false;
+      joyId = null;
+      joyVec.x = 0; joyVec.y = 0;
+      stick.style.transform = `translate(0px, 0px)`;
+    });
+
+    function moveStick(e){
+      const r = joystick.getBoundingClientRect();
+      const cx = r.left + r.width/2;
+      const cy = r.top + r.height/2;
+      const dx = e.clientX - cx;
+      const dy = e.clientY - cy;
+      const max = r.width * 0.33;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = dx / len;
+      const ny = dy / len;
+      const mag = Math.min(max, len);
+      joyVec.x = (nx * mag) / max;
+      joyVec.y = (ny * mag) / max;
+      stick.style.transform = `translate(${nx*mag}px, ${ny*mag}px)`;
+    }
+
+    // Buttons
+    const btnSprint = document.getElementById("btnSprint");
+    const btnAction = document.getElementById("btnAction");
+
+    const setSprint = (v) => { sprinting = v; };
+    btnSprint.addEventListener("pointerdown", (e)=>{ e.preventDefault(); setSprint(true); });
+    btnSprint.addEventListener("pointerup",   (e)=>{ e.preventDefault(); setSprint(false); });
+    btnSprint.addEventListener("pointercancel",(e)=>{ setSprint(false); });
+
+    function doAction(){
+      // Mission interaction
+      const dCoffee = coffeeSpot.visible ? dukeGroup.position.distanceTo(coffeeSpot.position) : 999;
+      const dHome = dukeGroup.position.distanceTo(home.position);
+
+      if(mission === 1 && dCoffee < 3.0){
+        mission = 2;
+        coffeeSpot.visible = false;
+        coffeeIcon.visible = false;
+        setMissionText();
+        toast("Coffee acquired! Now get Duke home 🏡");
+        return;
+      }
+
+      if(mission === 2 && dHome < 8.5){
+        toast("YOU GOT DUKE HOME! 🏡⭐", 3000);
+        mission = 3; // end
+        setMissionText();
+        return;
+      }
+
+      toast("MEOW! 😸");
+      // tiny curiosity bump for fun
+      curiosity = Math.min(100, curiosity + 2);
+    }
+    btnAction.addEventListener("pointerdown", (e)=>{ e.preventDefault(); doAction(); });
+
+    // ---- Collision helpers ----
+    function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+
+    function pushOutOfBuilding(pos, radius){
+      for(const b of buildings){
+        const p = b.mesh.position;
+        const hw = (b.w/2) + radius;
+        const hd = (b.d/2) + radius;
+        const dx = pos.x - p.x;
+        const dz = pos.z - p.z;
+        if(Math.abs(dx) < hw && Math.abs(dz) < hd){
+          // push to nearest edge
+          const ox = hw - Math.abs(dx);
+          const oz = hd - Math.abs(dz);
+          if(ox < oz) pos.x += Math.sign(dx) * ox;
+          else pos.z += Math.sign(dz) * oz;
+
+          // harmless “oops” increases curiosity a bit
+          curiosity = Math.min(100, curiosity + 0.12);
+        }
+      }
+    }
+
+    // ---- Game loop ----
+    const clock = new THREE.Clock();
+    let lastToastTreat = 0;
+
+    function update(dt){
+      // Curiosity slowly cools down
+      curiosity = Math.max(0, curiosity - dt*6);
+      wantedFill.style.width = `${curiosity}%`;
+
+      // Move cars along main road
+      for(const c of cars){
+        c.mesh.position.x += c.speed * dt;
+        if(c.mesh.position.x > half + 80) c.mesh.position.x = -half - 80;
+      }
+
+      // Controls vector
+      let vx = 0, vz = 0;
+
+      // Keyboard
+      const up = keys.has("w") || keys.has("arrowup");
+      const dn = keys.has("s") || keys.has("arrowdown");
+      const lf = keys.has("a") || keys.has("arrowleft");
+      const rt = keys.has("d") || keys.has("arrowright");
+      if(up) vz -= 1;
+      if(dn) vz += 1;
+      if(lf) vx -= 1;
+      if(rt) vx += 1;
+
+      // Touch joystick overrides if active
+      if(Math.abs(joyVec.x) + Math.abs(joyVec.y) > 0.05){
+        vx = joyVec.x;
+        vz = joyVec.y;
+        // y axis is down on screen; push forward when up
+        vz = joyVec.y;
+      }
+
+      // Waypoint autopilot if no input
+      let auto = false;
+      if(vx === 0 && vz === 0 && waypoint && mission !== 3){
+        const to = waypoint.clone().sub(dukeGroup.position);
+        const d = Math.hypot(to.x, to.z);
+        if(d > 1.2){
+          vx = to.x / d;
+          vz = to.z / d;
+          auto = true;
+        } else {
+          waypoint = null;
+        }
+      }
+
+      // Sprint key
+      const kbSprint = keys.has("shift");
+      const sp = (sprinting || kbSprint) ? SETTINGS.dukeSpeed * SETTINGS.sprintMult : SETTINGS.dukeSpeed;
+
+      // Normalize
+      const mag = Math.hypot(vx, vz);
+      if(mag > 0){
+        vx /= mag; vz /= mag;
+      }
+
+      // Apply move
+      dukeVel.set(vx*sp, 0, vz*sp);
+      dukeGroup.position.addScaledVector(dukeVel, dt);
+
+      // Keep within world bounds
+      dukeGroup.position.x = clamp(dukeGroup.position.x, -half - 60, half + 80);
+      dukeGroup.position.z = clamp(dukeGroup.position.z, -half - 60, half + 60);
+
+      // Collide with buildings
+      pushOutOfBuilding(dukeGroup.position, 1.1);
+
+      // Tail wag + slight bob
+      tail.rotation.z = Math.sin(performance.now()*0.01) * 0.25;
+      dukeGroup.rotation.y = Math.atan2(vx, vz) + Math.PI; // face move direction
+      body.position.y = 1.35 + Math.sin(performance.now()*0.01) * (mag>0 ? 0.10 : 0.03);
+
+      // Treat collection
+      for(let i=treatsMeshes.length-1; i>=0; i--){
+        const t = treatsMeshes[i];
+        t.rotation.y += dt*1.4;
+        t.position.y = 0.9 + Math.sin(performance.now()*0.003 + i)*0.15;
+        if(dukeGroup.position.distanceTo(t.position) < 2.0){
+          scene.remove(t);
+          treatsMeshes.splice(i,1);
+          treats++;
+          uiTreats.textContent = String(treats);
+          curiosity = Math.min(100, curiosity + 6);
+
+          if(performance.now() - lastToastTreat > 400){
+            toast("Treat collected! ⭐");
+            lastToastTreat = performance.now();
+          }
+
+          if(treats >= TREAT_GOAL && mission === 0){
+            mission = 1;
+            coffeeSpot.visible = true;
+            coffeeIcon.visible = true;
+            setMissionText();
+            toast("Treats done! Go pick up coffee ☕ (blue marker)");
+          }
+        }
+      }
+
+      // Mission success
+      if(mission === 2){
+        const dHome = dukeGroup.position.distanceTo(home.position);
+        if(dHome < 8.5){
+          toast("Tap MEOW/ACTION to go home 🏡", 1400);
+        }
+      }
+
+      // Harmless cone “bonks” raise curiosity
+      for(const c of cones){
+        if(c.hit) continue;
+        if(dukeGroup.position.distanceTo(c.mesh.position) < 1.7){
+          c.hit = true;
+          c.mesh.rotation.z = 1.2;
+          c.mesh.position.y = 0.4;
+          curiosity = Math.min(100, curiosity + 12);
+          toast("Boop! Traffic cone down 😹");
+          setTimeout(()=> {
+            // respawn it later
+            c.hit = false;
+            c.mesh.rotation.z = 0;
+            c.mesh.position.y = 0.8;
+            c.mesh.position.x = THREE.MathUtils.lerp(-half, half, Math.random());
+            c.mesh.position.z = THREE.MathUtils.lerp(-half, half, Math.random());
+          }, 2500);
+        }
+      }
+
+      // Camera follow (GTA-ish)
+      const target = dukeGroup.position.clone();
+      const camOffset = new THREE.Vector3(0, SETTINGS.cameraHeight, SETTINGS.cameraBack);
+      camOffset.applyAxisAngle(new THREE.Vector3(0,1,0), dukeGroup.rotation.y);
+      const desired = target.clone().add(camOffset);
+
+      camera.position.lerp(desired, 1 - Math.pow(0.001, dt));
+      camera.lookAt(target.x, target.y + 2.2, target.z);
+
+      // Win state
+      if(mission === 3){
+        // victory confetti-ish by spinning sun slightly
+        sun.position.x = -30 + Math.sin(performance.now()*0.001)*6;
+      }
+    }
+
+    function animate(){
+      const dt = Math.min(0.033, clock.getDelta());
+      update(dt);
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+    animate();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth/window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      applyQuality();
+    });
+
+    // Start message
+    toast("Find treats ⭐ then pick up coffee ☕ then go HOME 🏡");
+  </script>
+</body>
+</html>
